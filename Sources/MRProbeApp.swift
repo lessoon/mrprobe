@@ -22,6 +22,9 @@ final class MediaRemoteProbe: ObservableObject {
     @Published var elapsedAtFetch: Double = 0
     @Published var rate: Double = 0
     @Published var fetchedAt = Date()
+    /// The time at which `ElapsedTime` was captured by the system (kMRMediaRemoteNowPlayingInfoTimestamp).
+    @Published var anchorTime: Date?
+    @Published var timestampRaw = ""
     @Published var updatedAt = Date()
     @Published var updateCount = 0
     @Published var isMusicApp = false
@@ -87,6 +90,9 @@ final class MediaRemoteProbe: ObservableObject {
             self.rate = Self.number(info["kMRMediaRemoteNowPlayingInfoPlaybackRate"])
             self.isMusicApp = (info["kMRMediaRemoteNowPlayingInfoIsMusicApp"] as? Bool) ?? false
             self.fetchedAt = now
+            let ts = info["kMRMediaRemoteNowPlayingInfoTimestamp"]
+            self.timestampRaw = String(describing: ts ?? "")
+            self.anchorTime = Self.dateValue(ts)
 
             var parts: [String] = []
             for key in info.keys.sorted() {
@@ -107,6 +113,24 @@ final class MediaRemoteProbe: ObservableObject {
         if let d = value as? Double { return d }
         if let i = value as? Int { return Double(i) }
         return 0
+    }
+
+    /// MediaRemote's kMRMediaRemoteNowPlayingInfoTimestamp is an NSDate (sometimes a string).
+    static func dateValue(_ value: Any?) -> Date? {
+        if let d = value as? Date { return d }
+        if let n = value as? NSNumber { return Date(timeIntervalSince1970: n.doubleValue) }
+        if let s = value as? String, !s.isEmpty {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+            if let d = f.date(from: s) { return d }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = iso.date(from: s) { return d }
+            iso.formatOptions = [.withInternetDateTime]
+            if let d = iso.date(from: s) { return d }
+        }
+        return nil
     }
 }
 
@@ -131,7 +155,9 @@ struct ContentView: View {
 
     private var liveElapsed: Double {
         guard probe.hasInfo else { return 0 }
-        let advanced = probe.elapsedAtFetch + probe.rate * now.timeIntervalSince(probe.fetchedAt)
+        // Extrapolate from the system's own capture time (Timestamp), not from when our callback ran.
+        let anchor = probe.anchorTime ?? probe.fetchedAt
+        let advanced = probe.elapsedAtFetch + probe.rate * now.timeIntervalSince(anchor)
         if probe.duration > 0 { return min(max(0, advanced), probe.duration) }
         return max(0, advanced)
     }
@@ -164,8 +190,10 @@ struct ContentView: View {
                     row("歌手", probe.artist)
                     row("专辑", probe.album)
                     row("时长", probe.duration > 0 ? fmt(probe.duration) : "—")
-                    row("进度", probe.hasInfo ? fmt(liveElapsed) + "（每 1 秒校准）" : "—")
+                    row("进度", probe.hasInfo ? fmt(liveElapsed) + "（按系统时间戳外推）" : "—")
                     row("速率", probe.hasInfo ? String(format: "%.2f", probe.rate) + (probe.rate > 0 ? "（播放中）" : "（暂停）") : "—")
+                    row("采样时刻", probe.timestampRaw.isEmpty ? "—" : probe.timestampRaw + (probe.anchorTime != nil ? "（已解析）" : "（未解析，退回本地时间）"))
+                    row("采样已过", probe.hasInfo ? String(format: "%.2f 秒", max(0, now.timeIntervalSince(probe.anchorTime ?? probe.fetchedAt))) : "—")
                     row("是否音乐", probe.hasInfo ? (probe.isMusicApp ? "是" : "否") : "—")
                 } header: {
                     Text("当前 Now Playing")
