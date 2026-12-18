@@ -1,0 +1,78 @@
+name: Build MRProbe IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Install xcodegen and ldid
+        run: brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MRProbe.xcodeproj \
+            -scheme MRProbe \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+          APP="build/Build/Products/Release-iphoneos/MRProbe.app"
+          test -d "$APP"
+          ls -la "$APP"
+
+      - name: Inject TrollStore entitlements with ldid
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/MRProbe.app"
+          ldid -SEntitlements.plist "$APP/MRProbe"
+          echo "--- entitlements in binary after ldid ---"
+          ldid -e "$APP/MRProbe"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/MRProbe.app"
+          rm -rf package MRProbe.ipa
+          mkdir -p package/Payload
+          cp -R "$APP" package/Payload/
+          (cd package && zip -qry ../MRProbe.ipa Payload)
+          ls -la MRProbe.ipa
+          shasum -a 256 MRProbe.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MRProbe-ipa
+          path: MRProbe.ipa
+
+      - name: Publish latest release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="mrprobe-latest"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" MRProbe.ipa \
+            --title "MRProbe latest IPA" \
+            --notes "Minimal MediaRemote probe app. Unsigned IPA for TrollStore. Built from commit ${{ github.sha }}."
